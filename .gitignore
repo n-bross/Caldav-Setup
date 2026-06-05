@@ -1,0 +1,13 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+todo_kalender.db
+test_todo_kalender.db
+dist/
+build/
+*.egg-info/
+
