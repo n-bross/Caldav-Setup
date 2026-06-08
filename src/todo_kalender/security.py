@@ -16,7 +16,7 @@ class ApiTokenMiddleware(BaseHTTPMiddleware):
         if not settings.api_token or not request.url.path.startswith("/api/"):
             return await call_next(request)
 
-        if request.url.path.startswith("/api/ha/webhook/"):
+        if request.url.path.startswith("/api/ha/"):
             return await call_next(request)
 
         token = request.headers.get("x-todo-kalender-token") or request.query_params.get("token")

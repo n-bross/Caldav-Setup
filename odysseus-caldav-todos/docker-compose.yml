@@ -1,0 +1,8 @@
+services:
+  odysseus-caldav-todos:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ${ODYSSEUS_DATA_PATH:-/opt/odysseus/data}:/odysseus-data

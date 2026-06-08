@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,8 +14,11 @@ def client(tmp_path, monkeypatch):
 
     get_settings.cache_clear()
 
+    from todo_kalender.database import reset_database_connection
+
+    asyncio.run(reset_database_connection())
+
     from todo_kalender.main import app
 
     with TestClient(app) as test_client:
         yield test_client
-

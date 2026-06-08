@@ -74,6 +74,15 @@ def test_core_flow(client):
     today = today_response.json()
     assert today["today_minutes"] >= 1
 
+    suggestions_response = client.get("/api/ha/suggestions?secret=test-secret")
+    assert suggestions_response.status_code == 200
+    suggestions = suggestions_response.json()
+    assert suggestions["task_count"] >= 1
+    assert "Wohnung aufraeumen" in suggestions["message"]
+
+    blocked_suggestions = client.get("/api/ha/suggestions?secret=wrong")
+    assert blocked_suggestions.status_code == 401
+
     sync_response = client.post("/api/sync/caldav?dry_run=true")
     assert sync_response.status_code == 200
     sync = sync_response.json()
@@ -89,3 +98,19 @@ def test_core_flow(client):
     )
     assert ha_capture.status_code == 200
     assert ha_capture.json()["task"]["title"] == "Neue Idee einsortieren"
+
+    ha_capture_start = client.post(
+        "/api/ha/webhook/capture?secret=test-secret",
+        json={"action": "capture_start", "text": "Direkt anfangen"},
+    )
+    assert ha_capture_start.status_code == 200
+    started_task = ha_capture_start.json()["task"]
+    assert started_task["title"] == "Direkt anfangen"
+    assert started_task["status"] == "in_progress"
+
+    ha_stop_done = client.post(
+        "/api/ha/webhook/focus?secret=test-secret",
+        json={"action": "stop_done", "task_id": started_task["id"]},
+    )
+    assert ha_stop_done.status_code == 200
+    assert ha_stop_done.json()["task"]["status"] == "done"

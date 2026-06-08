@@ -1,6 +1,8 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from todo_kalender.config import get_settings
@@ -16,10 +18,19 @@ from todo_kalender.models import (
     TimeEntrySource,
 )
 from todo_kalender.schemas import HomeAssistantWebhook, TaskResponse, TimerResponse
+from todo_kalender.services.caldav import create_home_assistant_caldav_todo
 from todo_kalender.services.defaults import get_or_create_inbox
 from todo_kalender.services.timers import get_running_timer, start_timer, stop_timer
 
 router = APIRouter(prefix="/api/ha", tags=["home-assistant"])
+
+
+def short_button_title(index: int, title: str, max_length: int = 26) -> str:
+    prefix = f"{index} "
+    available = max_length - len(prefix)
+    if len(title) <= available:
+        return f"{prefix}{title}"
+    return f"{prefix}{title[: max(1, available - 1)].rstrip()}."
 
 
 def verify_ha_secret(
@@ -32,6 +43,46 @@ def verify_ha_secret(
     if secret == expected or x_todo_kalender_secret == expected:
         return
     raise HTTPException(401, "Invalid Home Assistant webhook secret")
+
+
+@router.get("/suggestions")
+async def home_assistant_suggestions(
+    _: None = Depends(verify_ha_secret),
+    db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=2, ge=1, le=3),
+):
+    result = await db.execute(
+        select(Task)
+        .where(Task.status.in_([TaskStatus.in_progress, TaskStatus.open]))
+        .order_by(
+            (Task.status == TaskStatus.in_progress).desc(),
+            Task.due_at.is_(None),
+            Task.due_at,
+            Task.priority.desc(),
+            Task.updated_at.desc(),
+        )
+        .limit(limit)
+    )
+    tasks = result.scalars().all()
+
+    response: dict[str, str | int | None] = {
+        "title": "Was passt jetzt?",
+        "summary": f"{len(tasks)} Vorschlaege",
+        "message": "Keine offene Aufgabe gefunden. Diktier kurz, was dir im Kopf liegt.",
+        "task_count": len(tasks),
+    }
+
+    if tasks:
+        lines = [f"{index}. {task.title}" for index, task in enumerate(tasks, start=1)]
+        response["message"] = "\n".join(lines)
+
+    for index in range(1, 4):
+        task = tasks[index - 1] if len(tasks) >= index else None
+        response[f"task_{index}_id"] = task.id if task else ""
+        response[f"task_{index}_title"] = task.title if task else ""
+        response[f"task_{index}_button"] = short_button_title(index, task.title) if task else ""
+
+    return response
 
 
 @router.post("/webhook/{event_type}")
@@ -51,9 +102,50 @@ async def home_assistant_webhook(
 
     action = payload.action.lower().strip()
 
-    if action in {"capture", "new_task", "task"}:
+    if action in {"capture", "capture_start", "new_task", "new_task_start", "task"}:
         if not payload.text:
             raise HTTPException(400, "text is required for capture")
+        settings = get_settings()
+        if settings.home_assistant_capture_target == "odysseus_caldav":
+            caldav_todo = await asyncio.to_thread(
+                create_home_assistant_caldav_todo,
+                title=payload.text,
+                event_type=event_type,
+                action=action,
+                start_requested=action in {"capture_start", "new_task_start"},
+                notes=payload.text,
+            )
+
+            if action in {"capture_start", "new_task_start"}:
+                inbox = await get_or_create_inbox(db)
+                task = Task(
+                    list_id=inbox.id,
+                    title=payload.text,
+                    source="home_assistant_timer",
+                )
+                db.add(task)
+                await db.flush()
+                timer = await start_timer(db, task_id=task.id)
+                await db.commit()
+                await db.refresh(task)
+                await db.refresh(timer)
+                return {
+                    "ok": True,
+                    "action": action,
+                    "target": "odysseus_caldav",
+                    "caldav": caldav_todo,
+                    "task": TaskResponse.model_validate(task),
+                    "timer": TimerResponse.model_validate(timer),
+                }
+
+            await db.commit()
+            return {
+                "ok": True,
+                "action": action,
+                "target": "odysseus_caldav",
+                "caldav": caldav_todo,
+            }
+
         inbox = await get_or_create_inbox(db)
         task = Task(
             list_id=inbox.id,
@@ -61,6 +153,20 @@ async def home_assistant_webhook(
             source="home_assistant",
         )
         db.add(task)
+        await db.flush()
+
+        if action in {"capture_start", "new_task_start"}:
+            timer = await start_timer(db, task_id=task.id)
+            await db.commit()
+            await db.refresh(task)
+            await db.refresh(timer)
+            return {
+                "ok": True,
+                "action": action,
+                "task": TaskResponse.model_validate(task),
+                "timer": TimerResponse.model_validate(timer),
+            }
+
         await db.commit()
         await db.refresh(task)
         return {"ok": True, "action": action, "task": TaskResponse.model_validate(task)}
@@ -90,6 +196,31 @@ async def home_assistant_webhook(
             return {"ok": True, "action": action, "timer": TimerResponse.model_validate(timer)}
         await db.commit()
         return {"ok": True, "action": action, "running_timer": False}
+
+    if action in {"stop_done", "finish", "finish_task", "complete_current"}:
+        timer = await get_running_timer(db)
+        task_id = payload.task_id
+        if timer:
+            task_id = task_id or timer.task_id
+            timer = await stop_timer(db, note=payload.text or "Fertig via Home Assistant")
+
+        task = await db.get(Task, task_id) if task_id else None
+        if task:
+            task.status = TaskStatus.done
+            task.updated_at = datetime.now(UTC)
+
+        await db.commit()
+        if timer:
+            await db.refresh(timer)
+        if task:
+            await db.refresh(task)
+        return {
+            "ok": True,
+            "action": action,
+            "running_timer": bool(timer),
+            "timer": TimerResponse.model_validate(timer) if timer else None,
+            "task": TaskResponse.model_validate(task) if task else None,
+        }
 
     if action in {"snooze", "later"}:
         minutes = payload.snooze_minutes or payload.duration_minutes or 15

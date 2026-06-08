@@ -3,6 +3,7 @@ import html
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time
 from xml.etree import ElementTree as ET
@@ -22,6 +23,7 @@ from todo_kalender.models import (
     TimeEntry,
 )
 from todo_kalender.services.defaults import get_or_create_default_user
+from todo_kalender.services.timers import start_timer
 from todo_kalender.utils import collection_path
 
 
@@ -40,6 +42,7 @@ class SyncStats:
     collections_created: int = 0
     tasks_pulled: int = 0
     tasks_created_from_caldav: int = 0
+    tasks_started_from_caldav: int = 0
     tasks_pushed: int = 0
     focus_blocks_pulled: int = 0
     focus_blocks_pushed: int = 0
@@ -208,17 +211,6 @@ async def sync_caldav(
     task_lists = (
         await db.execute(select(TaskList).where(TaskList.sync_enabled.is_(True)))
     ).scalars().all()
-    tasks = (await db.execute(select(Task))).scalars().all()
-    focus_blocks = (await db.execute(select(FocusBlock))).scalars().all()
-    time_entries = (
-        await db.execute(
-            select(TimeEntry).where(
-                TimeEntry.started_at.is_not(None),
-                TimeEntry.ended_at.is_not(None),
-            )
-        )
-    ).scalars().all()
-
     time_log_path = collection_path(user.username, settings.caldav_time_log_collection_slug)
     collection_specs = [
         *[
@@ -247,14 +239,23 @@ async def sync_caldav(
         except Exception as exc:  # noqa: BLE001
             stats.add_error(str(exc))
 
-    lists_by_id = {task_list.id: task_list for task_list in task_lists}
-    spaces_by_id = {space.id: space for space in spaces}
-
     if pull and client and not dry_run:
         await pull_tasks_from_caldav(db, client, task_lists, stats)
         await pull_focus_blocks_from_caldav(db, client, spaces, stats)
 
     if push:
+        tasks = (await db.execute(select(Task))).scalars().all()
+        focus_blocks = (await db.execute(select(FocusBlock))).scalars().all()
+        time_entries = (
+            await db.execute(
+                select(TimeEntry).where(
+                    TimeEntry.started_at.is_not(None),
+                    TimeEntry.ended_at.is_not(None),
+                )
+            )
+        ).scalars().all()
+        lists_by_id = {task_list.id: task_list for task_list in task_lists}
+        spaces_by_id = {space.id: space for space in spaces}
         await push_tasks_to_caldav(db, client, lists_by_id, tasks, stats, dry_run=dry_run)
         await push_focus_blocks_to_caldav(
             db,
@@ -295,6 +296,7 @@ async def pull_tasks_from_caldav(
             if not parsed:
                 continue
             task = await find_task_for_caldav_object(db, parsed["uid"], parsed.get("task_id"))
+            previous_status = task.status if task else None
             if not task:
                 task = Task(
                     list_id=task_list.id,
@@ -316,6 +318,14 @@ async def pull_tasks_from_caldav(
             task.caldav_href = obj.href
             task.updated_at = datetime.now(UTC)
             stats.tasks_pulled += 1
+
+            if parsed.get("start_requested") and previous_status not in {
+                TaskStatus.in_progress,
+                TaskStatus.done,
+            }:
+                await db.flush()
+                await start_timer(db, task_id=task.id)
+                stats.tasks_started_from_caldav += 1
 
 
 async def find_task_for_caldav_object(
@@ -518,6 +528,76 @@ def time_entry_to_ical(entry: TimeEntry, uid: str) -> str:
     return cal.to_ical().decode("utf-8")
 
 
+def create_home_assistant_caldav_todo(
+    *,
+    title: str,
+    event_type: str,
+    action: str,
+    start_requested: bool = False,
+    notes: str | None = None,
+    client: CalDAVClient | None = None,
+) -> dict:
+    settings = get_settings()
+    target_path = settings.home_assistant_caldav_collection_path
+    client = client or CalDAVClient(settings)
+    client.ensure_collection(
+        target_path,
+        display_name="Odysseus Todos",
+        color="#C06C3E",
+        components=["VTODO"],
+    )
+
+    uid = f"ha-{uuid.uuid4()}@todo-kalender"
+    href = object_href(target_path, uid)
+    client.put_calendar_object(
+        href,
+        home_assistant_todo_to_ical(
+            uid=uid,
+            title=title,
+            event_type=event_type,
+            action=action,
+            start_requested=start_requested,
+            notes=notes,
+        ),
+    )
+    return {"uid": uid, "href": href, "collection_path": target_path}
+
+
+def home_assistant_todo_to_ical(
+    *,
+    uid: str,
+    title: str,
+    event_type: str,
+    action: str,
+    start_requested: bool,
+    notes: str | None,
+) -> str:
+    cal = base_calendar()
+    todo = Todo()
+    now = datetime.now(UTC)
+    todo.add("uid", uid)
+    todo.add("dtstamp", now)
+    todo.add("created", now)
+    todo.add("last-modified", now)
+    todo.add("summary", title)
+    todo.add("status", "NEEDS-ACTION")
+    todo.add("x-home-assistant-capture", "TRUE")
+    todo.add("x-home-assistant-event-type", event_type)
+    todo.add("x-home-assistant-action", action)
+    if start_requested:
+        todo.add("x-todo-kalender-start", "TRUE")
+    description_parts = [
+        "Quelle: Home Assistant",
+        f"Event: {event_type}",
+        f"Action: {action}",
+    ]
+    if notes:
+        description_parts.extend(["", notes])
+    todo.add("description", "\n".join(description_parts))
+    cal.add_component(todo)
+    return cal.to_ical().decode("utf-8")
+
+
 def base_calendar() -> Calendar:
     cal = Calendar()
     cal.add("prodid", "-//Todo-Kalender//ADHD Orchestrator//DE")
@@ -546,6 +626,8 @@ def parse_vtodo(obj: CalDAVObject) -> dict | None:
             "due_at": decoded_datetime(component, "due"),
             "priority": priority,
             "rrule": rrule.to_ical().decode("utf-8") if rrule else None,
+            "start_requested": prop_bool(component, "x-todo-kalender-start")
+            or prop_bool(component, "x-adhd-start"),
         }
     return None
 
@@ -585,6 +667,13 @@ def decoded_datetime(component, prop_name: str) -> datetime | None:
 def prop_text(component, prop_name: str) -> str | None:
     value = component.get(prop_name)
     return str(value) if value is not None else None
+
+
+def prop_bool(component, prop_name: str) -> bool:
+    value = prop_text(component, prop_name)
+    if value is None:
+        return False
+    return value.strip().lower() in {"1", "true", "yes", "y", "start"}
 
 
 def aware_utc(value: datetime | None) -> datetime:

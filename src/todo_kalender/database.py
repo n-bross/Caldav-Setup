@@ -11,15 +11,26 @@ class Base(DeclarativeBase):
     pass
 
 
-settings = get_settings()
+def create_engine_and_session():
+    settings = get_settings()
+    engine_kwargs = {"echo": False}
+    if settings.database_url == "sqlite+aiosqlite:///:memory:":
+        engine_kwargs["poolclass"] = StaticPool
+        engine_kwargs["connect_args"] = {"check_same_thread": False}
 
-engine_kwargs = {"echo": False}
-if settings.database_url == "sqlite+aiosqlite:///:memory:":
-    engine_kwargs["poolclass"] = StaticPool
-    engine_kwargs["connect_args"] = {"check_same_thread": False}
+    engine = create_async_engine(settings.database_url, **engine_kwargs)
+    session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    return engine, session
 
-engine = create_async_engine(settings.database_url, **engine_kwargs)
-async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+engine, async_session = create_engine_and_session()
+
+
+async def reset_database_connection() -> None:
+    global async_session, engine
+
+    await engine.dispose()
+    engine, async_session = create_engine_and_session()
 
 
 async def init_db() -> None:
@@ -32,4 +43,3 @@ async def init_db() -> None:
 async def get_db() -> AsyncIterator[AsyncSession]:
     async with async_session() as session:
         yield session
-

@@ -37,6 +37,7 @@ For Postgres/Radicale, use Docker Compose once the `.env` file is configured.
 - `POST /api/timer/stop`
 - `POST /api/ha/webhook/{event_type}`
 - `POST /api/sync/caldav`
+- `POST /api/sync/odysseus`
 
 ## CalDAV Sync
 
@@ -58,6 +59,9 @@ Or via CLI:
 python scripts/sync_caldav.py
 ```
 
+In Docker Compose, the `sync` service runs the same sync loop continuously.
+Configure the interval with `TODO_KALENDER_CALDAV_SYNC_INTERVAL_SECONDS`.
+
 The sync currently does:
 
 - creates CalDAV collections for spaces, task lists and `Zeitlog`
@@ -66,6 +70,13 @@ The sync currently does:
 - pushes planned focus blocks as VEVENTs
 - pulls edits to known focus block VEVENTs back into the DB
 - pushes actual timer entries with start/end as VEVENTs into `Zeitlog`
+- imports shortcut-created VTODOs with `X-TODO-KALENDER-START:TRUE` and starts a timer
+
+## iOS Shortcuts
+
+Shortcuts can write VTODO files directly to Radicale. Use
+`X-TODO-KALENDER-START:TRUE` when the imported task should immediately start a
+timer. See [docs/ios-shortcut-caldav.md](docs/ios-shortcut-caldav.md).
 
 ## Home Assistant
 
@@ -80,3 +91,12 @@ Then edit:
 
 The package sends morning, midday and evening prompts and forwards button/text replies to
 `/api/ha/webhook/{event_type}`.
+
+Set `TODO_KALENDER_HOME_ASSISTANT_CAPTURE_TARGET=odysseus_caldav` when Home Assistant
+captures should land in the Odysseus CalDAV todo collection instead of the local
+Todo-Kalender inbox.
+
+## Operations
+
+- Deploy to the VPS without overwriting secrets: `scripts/deploy_vps.sh`
+- Create a VPS backup: `scripts/backup_vps_data.sh`

@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from todo_kalender.config import get_settings
@@ -27,11 +27,16 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+settings = get_settings()
+
 app = FastAPI(
     title="Todo-Kalender",
     description="ADHD-friendly calendar, task, time tracking and prompt orchestration.",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url="/docs" if settings.public_docs_enabled else None,
+    redoc_url="/redoc" if settings.public_docs_enabled else None,
+    openapi_url="/openapi.json" if settings.public_docs_enabled else None,
 )
 
 app.add_middleware(
@@ -61,6 +66,8 @@ async def health():
 
 @app.get("/")
 async def root():
+    if not get_settings().public_docs_enabled:
+        raise HTTPException(404, "Not found")
     return {
         "service": "Todo-Kalender",
         "docs": "/docs",
