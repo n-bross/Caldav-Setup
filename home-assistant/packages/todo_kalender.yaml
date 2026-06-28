@@ -1,0 +1,442 @@
+# Home Assistant package for Todo-Kalender.
+#
+# Setup:
+# 1. Copy this file to your Home Assistant config under `packages/todo_kalender.yaml`.
+# 2. Enable packages if needed:
+#      homeassistant:
+#        packages: !include_dir_named packages
+# 3. Replace every `notify.mobile_app_REPLACE_ME` with your phone notify service.
+#    For Nico's current HA install this is `notify.mobile_app_nicos_iphone`.
+# 4. Set the helpers `input_text.todo_kalender_api_url` and
+#    `input_text.todo_kalender_webhook_secret` in Home Assistant.
+
+input_text:
+  todo_kalender_api_url:
+    name: Todo-Kalender API URL
+    initial: "http://127.0.0.1:8100"
+  todo_kalender_webhook_secret:
+    name: Todo-Kalender Webhook Secret
+    mode: password
+    initial: ""
+
+sensor:
+  - platform: rest
+    name: Todo-Kalender Vorschlaege
+    unique_id: todo_kalender_vorschlaege
+    resource_template: >-
+      {{ states('input_text.todo_kalender_api_url') }}/api/ha/suggestions?limit=2
+    method: GET
+    headers:
+      X-Todo-Kalender-Secret: "{{ states('input_text.todo_kalender_webhook_secret') }}"
+    value_template: "{{ value_json.summary }}"
+    json_attributes:
+      - title
+      - message
+      - task_count
+      - task_1_id
+      - task_1_title
+      - task_1_button
+      - task_2_id
+      - task_2_title
+      - task_2_button
+    scan_interval: 3600
+
+rest_command:
+  todo_kalender_webhook:
+    url: >-
+      {{ states('input_text.todo_kalender_api_url') }}/api/ha/webhook/{{ event_type }}
+    method: POST
+    content_type: "application/json"
+    headers:
+      X-Todo-Kalender-Secret: "{{ states('input_text.todo_kalender_webhook_secret') }}"
+    payload: "{{ payload }}"
+
+script:
+  todo_kalender_morning_prompt:
+    alias: "Todo-Kalender: Morgen-Check-in"
+    mode: restart
+    sequence:
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.todo_kalender_vorschlaege
+      - delay: "00:00:02"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ state_attr('sensor.todo_kalender_vorschlaege', 'task_count') | int(0) >= 2 }}
+            sequence:
+              - action: notify.mobile_app_REPLACE_ME
+                data:
+                  title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'title') | default('Tagesplan', true) }}"
+                  message: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'message') | default('Was ist heute realistisch?', true) }}"
+                  data:
+                    tag: "todo-kalender-morning"
+                    actions:
+                      - action: "TK_START_FOCUS"
+                        title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_button') }}"
+                        icon: "sfsymbols:1.circle"
+                        action_data:
+                          task_id: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_id') }}"
+                          task_title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_title') }}"
+                      - action: "TK_START_FOCUS"
+                        title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_2_button') }}"
+                        icon: "sfsymbols:2.circle"
+                        action_data:
+                          task_id: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_2_id') }}"
+                          task_title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_2_title') }}"
+                      - action: "TK_CAPTURE"
+                        title: "Diktieren"
+                        behavior: "textInput"
+                        textInputButtonTitle: "Speichern"
+                        textInputPlaceholder: "Kurz diktieren oder tippen"
+                        icon: "sfsymbols:mic"
+                      - action: "TK_LATER"
+                        title: "+30"
+                        icon: "sfsymbols:clock"
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ state_attr('sensor.todo_kalender_vorschlaege', 'task_count') | int(0) == 1 }}
+            sequence:
+              - action: notify.mobile_app_REPLACE_ME
+                data:
+                  title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'title') | default('Tagesplan', true) }}"
+                  message: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'message') | default('Was ist heute realistisch?', true) }}"
+                  data:
+                    tag: "todo-kalender-morning"
+                    actions:
+                      - action: "TK_START_FOCUS"
+                        title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_button') }}"
+                        icon: "sfsymbols:1.circle"
+                        action_data:
+                          task_id: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_id') }}"
+                          task_title: "{{ state_attr('sensor.todo_kalender_vorschlaege', 'task_1_title') }}"
+                      - action: "TK_CAPTURE"
+                        title: "Diktieren"
+                        behavior: "textInput"
+                        textInputButtonTitle: "Speichern"
+                        textInputPlaceholder: "Kurz diktieren oder tippen"
+                        icon: "sfsymbols:mic"
+                      - action: "TK_LATER"
+                        title: "+30"
+                        icon: "sfsymbols:clock"
+        default:
+          - action: notify.mobile_app_REPLACE_ME
+            data:
+              title: "Tagesplan"
+              message: "Keine offene Aufgabe gefunden. Diktier kurz, was dir im Kopf liegt."
+              data:
+                tag: "todo-kalender-morning"
+                actions:
+                  - action: "TK_CAPTURE"
+                    title: "Diktieren"
+                    behavior: "textInput"
+                    textInputButtonTitle: "Speichern"
+                    textInputPlaceholder: "Kurz diktieren oder tippen"
+                    icon: "sfsymbols:mic"
+                  - action: "TK_LATER"
+                    title: "+30"
+                    icon: "sfsymbols:clock"
+
+  todo_kalender_midday_prompt:
+    alias: "Todo-Kalender: Mittag-Nachjustierung"
+    mode: restart
+    sequence:
+      - action: notify.mobile_app_REPLACE_ME
+        data:
+          title: "Kurz nachjustieren"
+          message: "Bist du noch auf Kurs?"
+          data:
+            tag: "todo-kalender-midday"
+            actions:
+              - action: "TK_CAPTURE"
+                title: "Antworten"
+                behavior: "textInput"
+                textInputButtonTitle: "Speichern"
+                textInputPlaceholder: "Was machst du gerade?"
+                icon: "sfsymbols:pencil"
+              - action: "TK_PAUSE"
+                title: "Pause"
+                icon: "sfsymbols:pause"
+
+  todo_kalender_evening_prompt:
+    alias: "Todo-Kalender: Abend-Review"
+    mode: restart
+    sequence:
+      - action: notify.mobile_app_REPLACE_ME
+        data:
+          title: "Tagesabschluss"
+          message: "Kurz einsortieren, dann Schluss."
+          data:
+            tag: "todo-kalender-evening"
+            actions:
+              - action: "TK_CAPTURE"
+                title: "Antworten"
+                behavior: "textInput"
+                textInputButtonTitle: "Speichern"
+                textInputPlaceholder: "Was soll nicht verloren gehen?"
+                icon: "sfsymbols:note.text"
+              - action: "TK_IGNORE"
+                title: "OK"
+                icon: "sfsymbols:xmark"
+
+  todo_kalender_quick_capture_prompt:
+    alias: "Todo-Kalender: Schnell erfassen"
+    mode: restart
+    sequence:
+      - action: notify.mobile_app_REPLACE_ME
+        data:
+          title: "Neue Aufgabe"
+          message: "Speichern oder direkt starten."
+          data:
+            tag: "todo-kalender-quick-capture"
+            actions:
+              - action: "TK_CAPTURE"
+                title: "Speichern"
+                behavior: "textInput"
+                textInputButtonTitle: "Speichern"
+                textInputPlaceholder: "Aufgabe diktieren"
+                icon: "sfsymbols:tray.and.arrow.down"
+              - action: "TK_CAPTURE_START"
+                title: "Starten"
+                behavior: "textInput"
+                textInputButtonTitle: "Starten"
+                textInputPlaceholder: "Aufgabe diktieren"
+                icon: "sfsymbols:play.circle"
+
+  todo_kalender_running_task_prompt:
+    alias: "Todo-Kalender: Laufender Timer"
+    mode: parallel
+    fields:
+      title:
+        name: Titel
+        required: true
+      task_id:
+        name: Task ID
+        required: false
+      focus_block_id:
+        name: Fokusblock ID
+        required: false
+    sequence:
+      - action: notify.mobile_app_REPLACE_ME
+        data:
+          title: "Timer laeuft"
+          message: "{{ title }}"
+          data:
+            tag: "todo-kalender-running"
+            actions:
+              - action: "TK_STOP_DONE"
+                title: "Fertig"
+                icon: "sfsymbols:checkmark.circle"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+                  task_title: "{{ title }}"
+              - action: "TK_PAUSE"
+                title: "Stop"
+                icon: "sfsymbols:stop.circle"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+                  task_title: "{{ title }}"
+              - action: "TK_CAPTURE"
+                title: "Notiz"
+                behavior: "textInput"
+                textInputButtonTitle: "Speichern"
+                textInputPlaceholder: "Blocker oder Kontext?"
+                icon: "sfsymbols:pencil"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+                  task_title: "{{ title }}"
+
+  todo_kalender_focus_prompt:
+    alias: "Todo-Kalender: Fokusblock-Prompt"
+    mode: parallel
+    fields:
+      title:
+        name: Titel
+        required: true
+      task_id:
+        name: Task ID
+        required: false
+      focus_block_id:
+        name: Fokusblock ID
+        required: false
+    sequence:
+      - action: notify.mobile_app_REPLACE_ME
+        data:
+          title: "Fokusblock"
+          message: "{{ title }}"
+          data:
+            tag: "todo-kalender-focus-{{ focus_block_id | default('manual') }}"
+            actions:
+              - action: "TK_START_FOCUS"
+                title: "Start"
+                icon: "sfsymbols:play.circle"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+                  task_title: "{{ title }}"
+              - action: "TK_SNOOZE_15"
+                title: "+15"
+                icon: "sfsymbols:clock.arrow.circlepath"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+              - action: "TK_SKIP"
+                title: "Skip"
+                icon: "sfsymbols:forward"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+              - action: "TK_CAPTURE"
+                title: "Notiz"
+                behavior: "textInput"
+                textInputButtonTitle: "Speichern"
+                textInputPlaceholder: "Blocker oder Kontext?"
+                icon: "sfsymbols:pencil"
+                action_data:
+                  task_id: "{{ task_id | default('') }}"
+                  focus_block_id: "{{ focus_block_id | default('') }}"
+
+automation:
+  - id: todo_kalender_morning_prompt
+    alias: "Todo-Kalender: Morgen-Prompt senden"
+    trigger:
+      - platform: time
+        at: "08:30:00"
+    action:
+      - action: script.todo_kalender_morning_prompt
+
+  - id: todo_kalender_midday_prompt
+    alias: "Todo-Kalender: Mittag-Prompt senden"
+    trigger:
+      - platform: time
+        at: "13:00:00"
+    action:
+      - action: script.todo_kalender_midday_prompt
+
+  - id: todo_kalender_evening_prompt
+    alias: "Todo-Kalender: Abend-Prompt senden"
+    trigger:
+      - platform: time
+        at: "20:30:00"
+    action:
+      - action: script.todo_kalender_evening_prompt
+
+  - id: todo_kalender_mobile_action_router
+    alias: "Todo-Kalender: Mobile Actions an API senden"
+    mode: parallel
+    trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+    variables:
+      action_name: "{{ trigger.event.data.action | default('') }}"
+      reply_text: "{{ trigger.event.data.reply_text | default('') }}"
+      action_data: "{{ trigger.event.data.action_data | default({}) }}"
+      task_id: "{{ action_data.task_id | default('') }}"
+      focus_block_id: "{{ action_data.focus_block_id | default('') }}"
+      task_title: "{{ action_data.task_title | default('Fokus gestartet') }}"
+    condition:
+      - condition: template
+        value_template: "{{ action_name.startswith('TK_') }}"
+    action:
+      - choose:
+          - conditions: "{{ action_name == 'TK_CAPTURE' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "capture"
+                  payload: >-
+                    {{ {
+                      'action': 'capture',
+                      'text': reply_text,
+                      'task_id': task_id if task_id else none,
+                      'focus_block_id': focus_block_id if focus_block_id else none
+                    } | to_json }}
+          - conditions: "{{ action_name == 'TK_START_FOCUS' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "focus"
+                  payload: >-
+                    {{ {
+                      'action': 'start_timer',
+                      'task_id': task_id if task_id else none,
+                      'focus_block_id': focus_block_id if focus_block_id else none
+                    } | to_json }}
+              - action: script.todo_kalender_running_task_prompt
+                data:
+                  title: "{{ task_title }}"
+                  task_id: "{{ task_id }}"
+                  focus_block_id: "{{ focus_block_id }}"
+          - conditions: "{{ action_name == 'TK_CAPTURE_START' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "capture"
+                  payload: >-
+                    {{ {
+                      'action': 'capture_start',
+                      'text': reply_text
+                    } | to_json }}
+              - action: script.todo_kalender_running_task_prompt
+                data:
+                  title: "{{ reply_text if reply_text else 'Neue Aufgabe' }}"
+          - conditions: "{{ action_name == 'TK_SNOOZE_15' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "focus"
+                  payload: >-
+                    {{ {
+                      'action': 'snooze',
+                      'snooze_minutes': 15,
+                      'task_id': task_id if task_id else none,
+                      'focus_block_id': focus_block_id if focus_block_id else none
+                    } | to_json }}
+          - conditions: "{{ action_name == 'TK_SKIP' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "focus"
+                  payload: >-
+                    {{ {
+                      'action': 'skip',
+                      'task_id': task_id if task_id else none,
+                      'focus_block_id': focus_block_id if focus_block_id else none
+                    } | to_json }}
+          - conditions: "{{ action_name == 'TK_PAUSE' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "midday"
+                  payload: "{{ {'action': 'pause', 'task_id': task_id if task_id else none} | to_json }}"
+          - conditions: "{{ action_name == 'TK_STOP_DONE' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "focus"
+                  payload: >-
+                    {{ {
+                      'action': 'stop_done',
+                      'task_id': task_id if task_id else none,
+                      'focus_block_id': focus_block_id if focus_block_id else none
+                    } | to_json }}
+              - action: notify.mobile_app_REPLACE_ME
+                data:
+                  title: "Erledigt"
+                  message: "{{ task_title }}"
+          - conditions: "{{ action_name == 'TK_LATER' }}"
+            sequence:
+              - action: rest_command.todo_kalender_webhook
+                data:
+                  event_type: "morning"
+                  payload: "{{ {'action': 'later', 'snooze_minutes': 30} | to_json }}"
+        default:
+          - action: rest_command.todo_kalender_webhook
+            data:
+              event_type: "prompt"
+              payload: "{{ {'action': action_name | lower | replace('tk_', '')} | to_json }}"

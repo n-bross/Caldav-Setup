@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: todo_kalender
+      POSTGRES_USER: ${POSTGRES_USER:-adhd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-adhd} -d todo_kalender"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - todo-net
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      radicale:
+        condition: service_started
+    ports:
+      - "${TODO_KALENDER_API_BIND:-127.0.0.1:8100:8000}"
+    environment:
+      TODO_KALENDER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-adhd}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/todo_kalender
+      TODO_KALENDER_INIT_DB_ON_STARTUP: "true"
+      TODO_KALENDER_DEFAULT_USERNAME: ${TODO_KALENDER_DEFAULT_USERNAME:-tasks}
+      TODO_KALENDER_DEFAULT_TIMEZONE: ${TODO_KALENDER_DEFAULT_TIMEZONE:-Europe/Berlin}
+      TODO_KALENDER_API_TOKEN: ${TODO_KALENDER_API_TOKEN:-}
+      TODO_KALENDER_HOME_ASSISTANT_WEBHOOK_SECRET: ${TODO_KALENDER_HOME_ASSISTANT_WEBHOOK_SECRET:-}
+      TODO_KALENDER_CALDAV_URL: http://radicale:5232
+      TODO_KALENDER_CALDAV_USER: ${TODO_KALENDER_CALDAV_USER:-tasks}
+      TODO_KALENDER_CALDAV_PASSWORD: ${TODO_KALENDER_CALDAV_PASSWORD:-changeme}
+      TODO_KALENDER_HOME_ASSISTANT_CAPTURE_TARGET: ${TODO_KALENDER_HOME_ASSISTANT_CAPTURE_TARGET:-task_inbox}
+      TODO_KALENDER_HOME_ASSISTANT_CALDAV_COLLECTION_PATH: ${TODO_KALENDER_HOME_ASSISTANT_CALDAV_COLLECTION_PATH:-/tasks/odysseus/}
+    networks:
+      - todo-net
+
+  sync:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      radicale:
+        condition: service_started
+    command: ["python", "-m", "todo_kalender.workers.caldav_sync"]
+    environment:
+      TODO_KALENDER_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-adhd}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/todo_kalender
+      TODO_KALENDER_INIT_DB_ON_STARTUP: "true"
+      TODO_KALENDER_DEFAULT_USERNAME: ${TODO_KALENDER_DEFAULT_USERNAME:-tasks}
+      TODO_KALENDER_DEFAULT_TIMEZONE: ${TODO_KALENDER_DEFAULT_TIMEZONE:-Europe/Berlin}
+      TODO_KALENDER_CALDAV_URL: http://radicale:5232
+      TODO_KALENDER_CALDAV_USER: ${TODO_KALENDER_CALDAV_USER:-tasks}
+      TODO_KALENDER_CALDAV_PASSWORD: ${TODO_KALENDER_CALDAV_PASSWORD:-changeme}
+      TODO_KALENDER_CALDAV_SYNC_INTERVAL_SECONDS: ${TODO_KALENDER_CALDAV_SYNC_INTERVAL_SECONDS:-60}
+      TODO_KALENDER_CALDAV_SYNC_PULL: ${TODO_KALENDER_CALDAV_SYNC_PULL:-true}
+      TODO_KALENDER_CALDAV_SYNC_PUSH: ${TODO_KALENDER_CALDAV_SYNC_PUSH:-true}
+    networks:
+      - todo-net
+
+  radicale:
+    image: tomsquest/docker-radicale:latest
+    restart: unless-stopped
+    ports:
+      - "${TODO_KALENDER_CALDAV_BIND:-127.0.0.1:5232:5232}"
+    volumes:
+      - radicale_data:/var/lib/radicale/collections
+      - ./radicale/config:/etc/radicale/config:ro
+      - ./radicale/htpasswd:/etc/radicale/htpasswd:ro
+    networks:
+      - todo-net
+
+volumes:
+  pgdata:
+  radicale_data:
+
+networks:
+  todo-net:
+    driver: bridge
