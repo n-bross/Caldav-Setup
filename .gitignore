@@ -7,6 +7,9 @@ __pycache__/
 .ruff_cache/
 todo_kalender.db
 test_todo_kalender.db
+# SQLite sidecars can contain copies of database pages
+todo_kalender.db-*
+test_todo_kalender.db-*
 dist/
 build/
 *.egg-info/

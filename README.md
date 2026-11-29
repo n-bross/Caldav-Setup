@@ -21,7 +21,16 @@ pip install -e ".[dev]"
 uvicorn todo_kalender.main:app --reload
 ```
 
-The default database is local SQLite at `todo_kalender.db`.
+The default database is local SQLite at `todo_kalender.db`. The Docker image instead
+defaults to `/data/todo_kalender.db` and runs as a non-root user; mount a volume there
+(`docker run -v todo-kalender-data:/data ...`) so data survives container replacement.
+Image dependencies are pinned in `requirements.lock` (regenerate with the command in its
+header after changing `pyproject.toml`).
+
+Authentication: set `TODO_KALENDER_API_TOKEN` and send it as the `X-Todo-Kalender-Token`
+header. The `/api/ha/` routes need `TODO_KALENDER_HOME_ASSISTANT_WEBHOOK_SECRET` (sent as
+`X-Todo-Kalender-Secret`) and return 503 while it is unset. Credentials in query strings
+are not accepted. CalDAV sync requires a real `TODO_KALENDER_CALDAV_PASSWORD`.
 
 For Postgres/Radicale, use Docker Compose once the `.env` file is configured.
 
@@ -98,4 +107,7 @@ Todo-Kalender inbox.
 ## Operations
 
 - Deploy to the VPS without overwriting secrets: `scripts/deploy_vps.sh`
-- Create a VPS backup: `scripts/backup_vps_data.sh`
+- Create a VPS backup: `scripts/backup_vps_data.sh` (writes completed backups as
+  `$BACKUP_ROOT/backup-<timestamp>/` with a `.complete` marker; Radicale is paused for a
+  few seconds while its collections are archived; retention only prunes these directories)
+- Run a one-off CalDAV sync: `python scripts/sync_caldav.py` (exits 1 if any operation failed)
