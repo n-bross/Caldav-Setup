@@ -1,3 +1,4 @@
+import hmac
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request, Response
@@ -19,8 +20,9 @@ class ApiTokenMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith("/api/ha/"):
             return await call_next(request)
 
-        token = request.headers.get("x-todo-kalender-token") or request.query_params.get("token")
-        if token != settings.api_token:
+        # Header only: query-string credentials end up in access logs.
+        token = request.headers.get("x-todo-kalender-token") or ""
+        if not hmac.compare_digest(token.encode(), settings.api_token.encode()):
             return Response("Unauthorized", status_code=401)
 
         return await call_next(request)

@@ -45,7 +45,7 @@ class FakeCalDAVClient:
             ]
         return []
 
-    def put_calendar_object(self, href: str, calendar_data: str) -> None:
+    def put_calendar_object(self, href: str, calendar_data: str, **_kwargs) -> None:
         self.puts[href] = calendar_data
 
 

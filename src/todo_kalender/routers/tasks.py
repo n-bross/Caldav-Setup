@@ -14,8 +14,8 @@ router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 @router.post("", response_model=TaskResponse, status_code=201)
 async def create_task(payload: TaskCreate, db: AsyncSession = Depends(get_db)):
-    task_list = await db.get(TaskList, payload.list_id) if payload.list_id else None
-    if payload.list_id and not task_list:
+    task_list = await db.get(TaskList, payload.list_id) if payload.list_id is not None else None
+    if payload.list_id is not None and not task_list:
         raise HTTPException(404, "Task list not found")
     if not task_list:
         task_list = await get_or_create_inbox(db)
@@ -77,11 +77,7 @@ async def update_task(task_id: str, payload: TaskUpdate, db: AsyncSession = Depe
         raise HTTPException(404, "Task not found")
 
     updates = payload.model_dump(exclude_unset=True)
-    if (
-        "list_id" in updates
-        and updates["list_id"]
-        and not await db.get(TaskList, updates["list_id"])
-    ):
+    if "list_id" in updates and not await db.get(TaskList, updates["list_id"]):
         raise HTTPException(404, "Task list not found")
 
     for field, value in updates.items():

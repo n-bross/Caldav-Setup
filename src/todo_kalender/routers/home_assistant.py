@@ -1,4 +1,6 @@
 import asyncio
+import hmac
+import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -17,12 +19,18 @@ from todo_kalender.models import (
     TimeEntry,
     TimeEntrySource,
 )
+from todo_kalender.routers.time_entries import ensure_references_exist
 from todo_kalender.schemas import HomeAssistantWebhook, TaskResponse, TimerResponse
 from todo_kalender.services.caldav import create_home_assistant_caldav_todo
 from todo_kalender.services.defaults import get_or_create_inbox
 from todo_kalender.services.timers import get_running_timer, start_timer, stop_timer
 
 router = APIRouter(prefix="/api/ha", tags=["home-assistant"])
+logger = logging.getLogger("todo_kalender.home_assistant")
+
+CAPTURE_ACTIONS = {"capture", "capture_start", "new_task", "new_task_start", "task"}
+CAPTURE_START_ACTIONS = {"capture_start", "new_task_start"}
+TASK_TITLE_MAX = 255  # Task.title
 
 
 def short_button_title(index: int, title: str, max_length: int = 26) -> str:
@@ -34,15 +42,34 @@ def short_button_title(index: int, title: str, max_length: int = 26) -> str:
 
 
 def verify_ha_secret(
-    secret: str | None = Query(default=None),
     x_todo_kalender_secret: str | None = Header(default=None),
 ) -> None:
+    # The API token middleware skips /api/ha/, so these routes must fail closed.
     expected = get_settings().home_assistant_webhook_secret
     if not expected:
-        return
-    if secret == expected or x_todo_kalender_secret == expected:
+        raise HTTPException(503, "Home Assistant webhook secret is not configured")
+    # Header only: a query-string secret would be retained in access logs.
+    provided = (x_todo_kalender_secret or "").encode()
+    if hmac.compare_digest(provided, expected.encode()):
         return
     raise HTTPException(401, "Invalid Home Assistant webhook secret")
+
+
+def capture_title(text: str | None) -> str:
+    title = (text or "").strip()
+    if not title:
+        raise HTTPException(400, "text is required for capture")
+    if len(title) > TASK_TITLE_MAX:
+        raise HTTPException(422, f"text must be at most {TASK_TITLE_MAX} characters")
+    return title
+
+
+def ensure_timer_matches(timer, payload: HomeAssistantWebhook) -> None:
+    """Reject delayed notifications that refer to a different timer than the running one."""
+    if payload.task_id is not None and payload.task_id != timer.task_id:
+        raise HTTPException(409, "Running timer belongs to a different task")
+    if payload.focus_block_id is not None and payload.focus_block_id != timer.focus_block_id:
+        raise HTTPException(409, "Running timer belongs to a different focus block")
 
 
 @router.get("/suggestions")
@@ -102,30 +129,41 @@ async def home_assistant_webhook(
 
     action = payload.action.lower().strip()
 
-    if action in {"capture", "capture_start", "new_task", "new_task_start", "task"}:
-        if not payload.text:
-            raise HTTPException(400, "text is required for capture")
+    if action in CAPTURE_ACTIONS:
+        title = capture_title(payload.text)
         settings = get_settings()
         if settings.home_assistant_capture_target == "odysseus_caldav":
-            caldav_todo = await asyncio.to_thread(
-                create_home_assistant_caldav_todo,
-                title=payload.text,
-                event_type=event_type,
-                action=action,
-                start_requested=action in {"capture_start", "new_task_start"},
-                notes=payload.text,
-            )
-
-            if action in {"capture_start", "new_task_start"}:
+            start_requested = action in CAPTURE_START_ACTIONS
+            task = timer = None
+            # Do all local work first so a local failure never leaves a remote VTODO behind;
+            # only the final commit can still fail after the remote write.
+            if start_requested:
                 inbox = await get_or_create_inbox(db)
                 task = Task(
                     list_id=inbox.id,
-                    title=payload.text,
+                    title=title,
                     source="home_assistant_timer",
                 )
                 db.add(task)
                 await db.flush()
                 timer = await start_timer(db, task_id=task.id)
+            await db.flush()
+            try:
+                caldav_todo = await asyncio.to_thread(
+                    create_home_assistant_caldav_todo,
+                    title=title,
+                    event_type=event_type,
+                    action=action,
+                    start_requested=start_requested,
+                    notes=payload.text,
+                    # Stable per webhook event; the PUT refuses to overwrite an existing UID.
+                    uid=f"ha-{prompt_event.id}@todo-kalender",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("CalDAV capture failed: %s", type(exc).__name__)
+                raise HTTPException(502, "CalDAV capture failed; nothing was saved") from exc
+
+            if task and timer:
                 await db.commit()
                 await db.refresh(task)
                 await db.refresh(timer)
@@ -149,13 +187,13 @@ async def home_assistant_webhook(
         inbox = await get_or_create_inbox(db)
         task = Task(
             list_id=inbox.id,
-            title=payload.text,
+            title=title,
             source="home_assistant",
         )
         db.add(task)
         await db.flush()
 
-        if action in {"capture_start", "new_task_start"}:
+        if action in CAPTURE_START_ACTIONS:
             timer = await start_timer(db, task_id=task.id)
             await db.commit()
             await db.refresh(task)
@@ -190,6 +228,7 @@ async def home_assistant_webhook(
     if action == "pause":
         timer = await get_running_timer(db)
         if timer:
+            ensure_timer_matches(timer, payload)
             timer = await stop_timer(db, note=payload.text or "Pause via Home Assistant")
             await db.commit()
             await db.refresh(timer)
@@ -201,6 +240,7 @@ async def home_assistant_webhook(
         timer = await get_running_timer(db)
         task_id = payload.task_id
         if timer:
+            ensure_timer_matches(timer, payload)
             task_id = task_id or timer.task_id
             timer = await stop_timer(db, note=payload.text or "Fertig via Home Assistant")
 
@@ -269,6 +309,7 @@ async def home_assistant_webhook(
     if action in {"log", "log_time"}:
         if not payload.duration_minutes:
             raise HTTPException(400, "duration_minutes is required")
+        await ensure_references_exist(db, payload.task_id, payload.focus_block_id)
         entry = TimeEntry(
             task_id=payload.task_id,
             focus_block_id=payload.focus_block_id,

@@ -22,3 +22,10 @@ def client(tmp_path, monkeypatch):
 
     with TestClient(app) as test_client:
         yield test_client
+
+    # Teardown: don't leak this test's engine or cached settings into later tests.
+    from todo_kalender import database
+
+    asyncio.run(database.engine.dispose())
+    monkeypatch.undo()
+    get_settings.cache_clear()

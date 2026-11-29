@@ -22,14 +22,18 @@ class Settings(BaseSettings):
     public_docs_enabled: bool = False
     caldav_url: str = "http://127.0.0.1:5232"
     caldav_user: str = "tasks"
-    caldav_password: str = Field(default="changeme", repr=False)
-    caldav_timeout_seconds: float = 10.0
+    # No default: a real password must be configured before CalDAV requests are made.
+    caldav_password: str | None = Field(default=None, repr=False)
+    caldav_timeout_seconds: float = Field(default=10.0, gt=0, le=300, allow_inf_nan=False)
     caldav_sync_interval_seconds: int = Field(default=60, ge=10)
     caldav_sync_pull: bool = True
     caldav_sync_push: bool = True
     caldav_time_log_collection_slug: str = "zeitlog"
     home_assistant_capture_target: str = "task_inbox"
     home_assistant_caldav_collection_path: str = "/tasks/odysseus/"
+
+
+PLACEHOLDER_SECRETS = frozenset({"", "changeme", "change-me", "change-me-api-token"})
 
 
 @lru_cache

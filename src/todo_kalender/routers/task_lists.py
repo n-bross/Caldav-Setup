@@ -6,9 +6,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from todo_kalender.database import get_db
-from todo_kalender.models import Space, TaskList
+from todo_kalender.models import Space, TaskList, TaskListKind
 from todo_kalender.schemas import TaskListCreate, TaskListResponse
-from todo_kalender.services.defaults import get_or_create_default_user
+from todo_kalender.services.defaults import (
+    collection_path_in_use,
+    get_or_create_default_user,
+    reserved_slugs,
+)
 from todo_kalender.utils import collection_path, slugify
 
 router = APIRouter(prefix="/api/task-lists", tags=["task-lists"])
@@ -17,10 +21,15 @@ router = APIRouter(prefix="/api/task-lists", tags=["task-lists"])
 @router.post("", response_model=TaskListResponse, status_code=201)
 async def create_task_list(payload: TaskListCreate, db: AsyncSession = Depends(get_db)):
     user = await get_or_create_default_user(db)
-    if payload.space_id and not await db.get(Space, payload.space_id):
+    if payload.kind == TaskListKind.inbox:
+        raise HTTPException(422, "The inbox is created automatically")
+    if payload.space_id is not None and not await db.get(Space, payload.space_id):
         raise HTTPException(404, "Space not found")
 
-    slug = slugify(payload.slug or payload.name)
+    slug = slugify(payload.slug or payload.name)[:80].rstrip("-") or "item"  # TaskList.slug
+    path = collection_path(user.username, slug)
+    if slug in reserved_slugs() or await collection_path_in_use(db, path):
+        raise HTTPException(409, "Task list or collection path already exists")
     now = datetime.now(UTC)
     task_list = TaskList(
         owner_user_id=user.id,
@@ -29,7 +38,7 @@ async def create_task_list(payload: TaskListCreate, db: AsyncSession = Depends(g
         name=payload.name,
         kind=payload.kind,
         color=payload.color,
-        caldav_collection_path=collection_path(user.username, slug),
+        caldav_collection_path=path,
         sync_enabled=payload.sync_enabled,
         created_at=now,
         updated_at=now,

@@ -39,6 +39,9 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.public_docs_enabled else None,
 )
 
+# Starlette runs the last-added middleware first: CORS must wrap the token check so
+# browser preflights (which never carry the token) are answered before authentication.
+app.add_middleware(ApiTokenMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,7 +49,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(ApiTokenMiddleware)
 
 app.include_router(spaces.router)
 app.include_router(task_lists.router)

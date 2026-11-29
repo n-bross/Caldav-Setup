@@ -5,6 +5,8 @@ from sqlalchemy import select
 from todo_kalender.config import get_settings
 from todo_kalender.models import Task, TimerSession
 
+HA_HEADERS = {"X-Todo-Kalender-Secret": "test-secret"}
+
 
 def test_ha_capture_can_target_odysseus_caldav(client, monkeypatch):
     calls = []
@@ -25,7 +27,8 @@ def test_ha_capture_can_target_odysseus_caldav(client, monkeypatch):
     )
 
     response = client.post(
-        "/api/ha/webhook/capture?secret=test-secret",
+        "/api/ha/webhook/capture",
+        headers=HA_HEADERS,
         json={"action": "capture", "text": "In Odysseus einsortieren"},
     )
 
@@ -66,7 +69,8 @@ def test_ha_capture_start_keeps_local_timer_while_targeting_odysseus(client, mon
     )
 
     response = client.post(
-        "/api/ha/webhook/capture?secret=test-secret",
+        "/api/ha/webhook/capture",
+        headers=HA_HEADERS,
         json={"action": "capture_start", "text": "Jetzt starten"},
     )
 

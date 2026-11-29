@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
@@ -20,7 +20,8 @@ async def get_today(db: AsyncSession = Depends(get_db)):
     tz = ZoneInfo(settings.default_timezone)
     today = datetime.now(tz).date()
     start = datetime.combine(today, time.min, tzinfo=tz).astimezone(UTC)
-    end = datetime.combine(today, time.max, tzinfo=tz).astimezone(UTC)
+    # Exclusive upper bound: next local midnight (handles repeated hours at DST fall-back).
+    end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=tz).astimezone(UTC)
 
     open_result = await db.execute(
         select(Task)
@@ -36,13 +37,13 @@ async def get_today(db: AsyncSession = Depends(get_db)):
     )
     block_result = await db.execute(
         select(FocusBlock)
-        .where(FocusBlock.planned_start >= start, FocusBlock.planned_start <= end)
+        .where(FocusBlock.planned_start >= start, FocusBlock.planned_start < end)
         .order_by(FocusBlock.planned_start)
     )
     minutes_result = await db.execute(
         select(func.coalesce(func.sum(TimeEntry.duration_minutes), 0)).where(
             TimeEntry.created_at >= start,
-            TimeEntry.created_at <= end,
+            TimeEntry.created_at < end,
         )
     )
 

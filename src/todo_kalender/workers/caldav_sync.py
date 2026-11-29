@@ -34,10 +34,15 @@ async def run_forever() -> None:
     while True:
         try:
             result = await run_once()
-            if result.get("errors"):
-                logger.warning("CalDAV sync completed with errors: %s", result)
+            # Only counters: raw error strings can contain collection paths or object URLs.
+            summary = {key: value for key, value in result.items() if key != "errors"}
+            error_count = len(result.get("errors") or [])
+            if error_count:
+                logger.warning(
+                    "CalDAV sync completed with %d error(s): %s", error_count, summary
+                )
             else:
-                logger.info("CalDAV sync completed: %s", result)
+                logger.info("CalDAV sync completed: %s", summary)
         except Exception:
             logger.exception("CalDAV sync failed")
 

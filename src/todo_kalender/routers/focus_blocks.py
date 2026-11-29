@@ -2,10 +2,11 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from todo_kalender.database import get_db
-from todo_kalender.models import FocusBlock, Task, TaskList
+from todo_kalender.models import FocusBlock, Space, Task, TaskList
 from todo_kalender.schemas import FocusBlockCreate, FocusBlockResponse, FocusBlockUpdate
 
 router = APIRouter(prefix="/api/focus-blocks", tags=["focus-blocks"])
@@ -18,6 +19,8 @@ async def create_focus_block(payload: FocusBlockCreate, db: AsyncSession = Depen
         raise HTTPException(404, "Task not found")
 
     space_id = payload.space_id
+    if space_id is not None and not await db.get(Space, space_id):
+        raise HTTPException(404, "Space not found")
     if task and not space_id:
         task_list = await db.get(TaskList, task.list_id)
         space_id = task_list.space_id if task_list else None
@@ -34,9 +37,18 @@ async def create_focus_block(payload: FocusBlockCreate, db: AsyncSession = Depen
         updated_at=now,
     )
     db.add(block)
-    await db.commit()
+    await commit_or_conflict(db)
     await db.refresh(block)
     return block
+
+
+async def commit_or_conflict(db: AsyncSession) -> None:
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # e.g. the planned_end > planned_start check after a concurrent partial update
+        await db.rollback()
+        raise HTTPException(409, "Focus block update conflicts with the stored state") from exc
 
 
 @router.get("", response_model=list[FocusBlockResponse])
@@ -69,7 +81,7 @@ async def update_focus_block(
     for field, value in updates.items():
         setattr(block, field, value)
     block.updated_at = datetime.now(UTC)
-    await db.commit()
+    await commit_or_conflict(db)
     await db.refresh(block)
     return block
 

@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from todo_kalender.config import get_settings
 from todo_kalender.database import get_db
 from todo_kalender.services.caldav import sync_caldav
+from todo_kalender.utils import collection_path
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
@@ -24,7 +25,8 @@ async def caldav_status():
     return {
         "caldav_url": settings.caldav_url,
         "caldav_user": settings.caldav_user,
-        "time_log_collection": (
-            f"/{settings.caldav_user}/{settings.caldav_time_log_collection_slug}/"
+        # Same path the sync writes to (owned by the default application user).
+        "time_log_collection": collection_path(
+            settings.default_username, settings.caldav_time_log_collection_slug
         ),
     }
